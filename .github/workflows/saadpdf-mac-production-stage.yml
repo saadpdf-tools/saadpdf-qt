@@ -1,0 +1,105 @@
+name: Stage SaadPDF 0.2.0 for owner signing (no release)
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: Approve standard free runner and short-lived public-repo build artifacts only
+        type: choice
+        required: true
+        default: 'NO'
+        options: ['NO', 'APPROVED']
+      public_key:
+        description: Owner's Sparkle public key only (44 characters)
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: saadpdf-stage-mac-020
+  cancel-in-progress: false
+jobs:
+  stage:
+    if: ${{ github.repository == 'saadpdf-tools/saadpdf-qt' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/main' && inputs.approval == 'APPROVED' }}
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out production source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned Qt and verify owner public key form
+        env:
+          SAAD_SPARKLE_PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          [[ "$SAAD_SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+          python3 -c 'import base64, os; assert len(base64.b64decode(os.environ["SAAD_SPARKLE_PUBLIC_KEY"],validate=True))==32'
+          mkdir -p "$RUNNER_TEMP/source"
+          shasum -a 256 SaadPDF-Qt-0.2.0-windows-overlay-fixed-source.zip
+          echo 'e014fa23a9d125c6d7d6a341f936e7be136d2c2b4847c23b726cee25093e8016  SaadPDF-Qt-0.2.0-windows-overlay-fixed-source.zip' | shasum -a 256 -c -
+          unzip -q SaadPDF-Qt-0.2.0-windows-overlay-fixed-source.zip -d "$RUNNER_TEMP/source"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install aqtinstall==3.3.0
+          "$RUNNER_TEMP/venv/bin/python" -m aqt install-qt mac desktop 6.8.3 clang_64 -O "$RUNNER_TEMP/Qt" -m qtpdf qtimageformats
+          prefix="$RUNNER_TEMP/Qt/6.8.3/macos"
+          xcrun lipo "$prefix/lib/QtPdf.framework/QtPdf" -verify_arch arm64 x86_64
+          printf 'QT_PREFIX=%s\n' "$prefix" >> "$GITHUB_ENV"
+      - name: Build and check the actual production bundle and installer
+        env:
+          SAAD_SPARKLE_PUBLIC_KEY: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          export BUILD_ROOT="$RUNNER_TEMP/saad-build" JOBS=3 APP_SIGN_IDENTITY=- SAAD_ENABLE_SPARKLE=1 SAAD_UPDATE_SMOKE=OFF
+          cd "$RUNNER_TEMP/source/SaadPDF-Qt"
+          bash macos/build-universal.sh
+          mkdir -p "$RUNNER_TEMP/signing-input" "$RUNNER_TEMP/installer-review" "$RUNNER_TEMP/roundtrip"
+          app="$BUILD_ROOT/stage/SaadPDF.app"
+          archive="$RUNNER_TEMP/signing-input/SaadPDF-0.2.0-universal-app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+          ditto -x -k "$archive" "$RUNNER_TEMP/roundtrip"
+          app="$RUNNER_TEMP/roundtrip/SaadPDF.app"
+          codesign --verify --deep --strict "$app"
+          xcrun lipo "$app/Contents/MacOS/SaadPDF" -verify_arch arm64 x86_64
+          for helper in Sparkle Autoupdate; do xcrun lipo "$app/Contents/Frameworks/Sparkle.framework/Versions/B/$helper" -verify_arch arm64 x86_64; done
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" | grep -Fx com.saadpdf.qt
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" | grep -Fx 0.2.0
+          /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist" | grep -Fx https://github.com/saadpdf-tools/saadpdf-qt/releases/latest/download/appcast.xml
+          test "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$app/Contents/Info.plist")" = "$SAAD_SPARKLE_PUBLIC_KEY"
+          /usr/libexec/PlistBuddy -c 'Print :SUVerifyUpdateBeforeExtraction' "$app/Contents/Info.plist" | grep -Fx true
+          /usr/libexec/PlistBuddy -c 'Print :SURequireSignedFeed' "$app/Contents/Info.plist" | grep -Fx true
+          /usr/libexec/PlistBuddy -c 'Print :SUEnableAutomaticChecks' "$app/Contents/Info.plist" | grep -Fx false
+          log="$BUILD_ROOT/app-build/Testing/Temporary/LastTest.log"
+          grep -F 'PASS   : Acceptance::ocrSandwich()' "$log"
+          grep -F 'PASS   : Acceptance::ocrArabicReviewedNumbers()' "$log"
+          grep -E '^(PASS|SKIP|FAIL|Totals:)' "$log"
+          test -s "$BUILD_ROOT/out/SaadPDF-0.2.0-universal.pkg"
+          pkgutil --expand "$BUILD_ROOT/out/SaadPDF-0.2.0-universal.pkg" "$RUNNER_TEMP/pkg-verify"
+          cp "$BUILD_ROOT/out/SaadPDF-0.2.0-universal.pkg" "$log" "$RUNNER_TEMP/installer-review/"
+          (cd "$RUNNER_TEMP/signing-input" && shasum -a 256 -- *.zip | tee SHA256SUMS.txt)
+          (cd "$RUNNER_TEMP/installer-review" && shasum -a 256 -- *.pkg | tee SHA256SUMS-PKG.txt)
+          python3 - <<'PY'
+          import os, pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          stage=[x for n in ('signing-input','installer-review') for x in (p/n).iterdir() if x.is_file()]
+          assert sum(x.stat().st_size for x in stage)<200_000_000
+          print('STAGED_NO_RELEASE', [(x.name,x.stat().st_size) for x in stage])
+          PY
+      - name: Store exact app ZIP for the signing handoff
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SaadPDF-0.2.0-exact-app-zip-for-owner-signing
+          path: ${{ runner.temp }}/signing-input/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - name: Store separate package and native test report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SaadPDF-0.2.0-mac-universal-installer-review
+          path: ${{ runner.temp }}/installer-review/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
