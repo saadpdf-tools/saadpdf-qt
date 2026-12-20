@@ -46,7 +46,7 @@ jobs:
           bash macos/fetch-sparkle.sh "$BUILD_ROOT/sparkle"
           # A disposable runner-only key; do not request Keychain UI or log the seed.
           # Production release keys are still generated and held on the owner's Mac.
-          umask 077
+          umask 022
           cat > "$RUNNER_TEMP/saadpdf-test-key.swift" <<'SWIFT'
           import CryptoKit
           import Foundation
@@ -55,7 +55,7 @@ jobs:
           try pair.rawRepresentation.base64EncodedData().write(to: url)
           print(pair.publicKey.rawRepresentation.base64EncodedString())
           SWIFT
-          key=$(swift "$RUNNER_TEMP/saadpdf-test-key.swift" "$RUNNER_TEMP/saadpdf-disposable-signing.seed")
+          key=$(umask 077; swift "$RUNNER_TEMP/saadpdf-test-key.swift" "$RUNNER_TEMP/saadpdf-disposable-signing.seed")
           [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           export SAAD_SPARKLE_PUBLIC_KEY="$key"
           bash macos/build-universal.sh
@@ -68,6 +68,9 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/saadpdf-next/SaadPDF-Qt"
           root="$RUNNER_TEMP/saadpdf-build"
+          umask 022
+          executable="$root/stage/SaadPDF.app/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle"
+          test "$(stat -f %Lp "$executable")" = 755
           codesign --verify --deep --strict "$root/stage/SaadPDF.app"
           test_key="$RUNNER_TEMP/saadpdf-disposable-signing.seed"
           trap 'rm -f "$test_key"' EXIT
