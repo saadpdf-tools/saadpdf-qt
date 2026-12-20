@@ -36,7 +36,7 @@ jobs:
       - name: Install Windows Qt and build the NSIS installer
         run: |
           $ErrorActionPreference='Stop'
-          $archive=Join-Path $env:GITHUB_WORKSPACE 'SaadPDF-Qt-0.2.0-windows-runner-source.zip'
+          $archive=Join-Path $env:GITHUB_WORKSPACE 'SaadPDF-Qt-0.2.0-windows-diagnostic-source.zip'
           if (!(Test-Path $archive)) { throw 'Desktop source archive missing' }
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/saadpdf-source" -Force
           Set-Location "$env:RUNNER_TEMP/saadpdf-source/SaadPDF-Qt"

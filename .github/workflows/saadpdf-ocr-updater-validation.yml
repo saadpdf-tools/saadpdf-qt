@@ -12,7 +12,7 @@ permissions:
   contents: read
 concurrency:
   group: saadpdf-next-native-validation
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   validate:
     if: ${{ github.repository == 'saadpdf-tools/saadpdf-qt' && github.event.repository.visibility == 'public' && inputs.approval == 'APPROVED' }}
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/saadpdf-next"
-          unzip -q SaadPDF-Qt-0.2.0-ocr-validated-source.zip -d "$RUNNER_TEMP/saadpdf-next"
+          unzip -q SaadPDF-Qt-0.2.0-mac-runtime-validation-source.zip -d "$RUNNER_TEMP/saadpdf-next"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install aqtinstall==3.3.0
           "$RUNNER_TEMP/venv/bin/python" -m aqt install-qt mac desktop 6.8.3 clang_64 -O "$RUNNER_TEMP/Qt" -m qtpdf qtimageformats
@@ -44,10 +44,18 @@ jobs:
           export BUILD_ROOT="$RUNNER_TEMP/saadpdf-build" JOBS=3 APP_SIGN_IDENTITY=- SAAD_ENABLE_SPARKLE=1 SAAD_UPDATE_SMOKE=ON
           mkdir -p "$BUILD_ROOT"
           bash macos/fetch-sparkle.sh "$BUILD_ROOT/sparkle"
-          # Use only a disposable, task-local test identity in this runner's Keychain. Never export it.
-          account="saadpdf-validation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          "$BUILD_ROOT/sparkle/bin/generate_keys" --account "$account" > "$RUNNER_TEMP/sparkle-test-key-confirmation.txt"
-          key=$("$BUILD_ROOT/sparkle/bin/generate_keys" --account "$account" -p)
+          # A disposable runner-only key; do not request Keychain UI or log the seed.
+          # Production release keys are still generated and held on the owner's Mac.
+          umask 077
+          cat > "$RUNNER_TEMP/saadpdf-test-key.swift" <<'SWIFT'
+          import CryptoKit
+          import Foundation
+          let pair = Curve25519.Signing.PrivateKey()
+          let url = URL(fileURLWithPath: CommandLine.arguments[1])
+          try pair.rawRepresentation.base64EncodedData().write(to: url)
+          print(pair.publicKey.rawRepresentation.base64EncodedString())
+          SWIFT
+          key=$(swift "$RUNNER_TEMP/saadpdf-test-key.swift" "$RUNNER_TEMP/saadpdf-disposable-signing.seed")
           [[ "$key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
           export SAAD_SPARKLE_PUBLIC_KEY="$key"
           bash macos/build-universal.sh
@@ -61,5 +69,6 @@ jobs:
           cd "$RUNNER_TEMP/saadpdf-next/SaadPDF-Qt"
           root="$RUNNER_TEMP/saadpdf-build"
           codesign --verify --deep --strict "$root/stage/SaadPDF.app"
-          account="saadpdf-validation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          bash tests/update-roundtrip-mac.sh "$root/stage/SaadPDF.app" "$root/sparkle" "$account" "$RUNNER_TEMP/saadpdf-update-smoke"
+          test_key="$RUNNER_TEMP/saadpdf-disposable-signing.seed"
+          trap 'rm -f "$test_key"' EXIT
+          bash tests/update-roundtrip-mac.sh "$root/stage/SaadPDF.app" "$root/sparkle" "$test_key" "$RUNNER_TEMP/saadpdf-update-smoke"
