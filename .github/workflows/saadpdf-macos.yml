@@ -1,0 +1,112 @@
+name: SaadPDF macOS Universal (manual public build)
+
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: 'Select APPROVED only after confirming public repo, public artifacts and no-charge storage protections.'
+        type: choice
+        required: true
+        default: 'NO'
+        options:
+          - 'NO'
+          - 'APPROVED'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saadpdf-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && inputs.approval == 'APPROVED' }}
+    runs-on: macos-15
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Verify native toolchain and project files
+        run: |
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          xcrun --sdk macosx --show-sdk-path
+          cmake --version
+          python3 --version
+          archive="$GITHUB_WORKSPACE/SaadPDF-Qt-0.1.0-public-source.zip"
+          test -f "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/saadpdf-public-source"
+          source_root="$RUNNER_TEMP/saadpdf-public-source/SaadPDF-Qt"
+          test -d "$source_root"
+          printf 'SAAD_SOURCE_ROOT=%s\n' "$source_root" >> "$GITHUB_ENV"
+          cd "$source_root"
+          test -f macos/build-universal.sh
+          test -f macos/deps.sha256
+          test -f assets/AppIcon.icns
+          test -f assets/PdfIcon.icns
+          test -f assets/make-art.py
+          test -f assets/res/stamp/English/stamp_16.png
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('assets/res/stamp')
+          assert {p.name for p in root.iterdir()} == {'Arabic','English'}
+          assert len(list(root.glob('*/*.png'))) == 8, 'Unexpected third-party stamps'
+          PY
+          bash -n macos/build-universal.sh
+      - name: Install Qt 6.8.3 with Qt PDF and Image Formats
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install aqtinstall==3.3.0
+          "$RUNNER_TEMP/venv/bin/python" -m aqt install-qt mac desktop 6.8.3 clang_64 \
+            -O "$RUNNER_TEMP/Qt" -m qtpdf qtimageformats
+          prefix="$RUNNER_TEMP/Qt/6.8.3/macos"
+          test -x "$prefix/bin/macdeployqt"
+          xcrun lipo -verify_arch arm64 x86_64 "$prefix/lib/QtPdf.framework/QtPdf"
+          printf 'QT_PREFIX=%s\n' "$prefix" >> "$GITHUB_ENV"
+      - name: Build, run native acceptance and verify macOS signatures
+        env:
+          JOBS: '3'
+          APP_SIGN_IDENTITY: '-'
+        run: |
+          export BUILD_ROOT="$RUNNER_TEMP/saadpdf-build"
+          cd "$SAAD_SOURCE_ROOT"
+          bash macos/build-universal.sh
+          app="$BUILD_ROOT/stage/SaadPDF.app"
+          pkg="$BUILD_ROOT/out/SaadPDF-0.1.0-universal.pkg"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/SaadPDF"
+          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/Helpers/tesseract"
+          "$app/Contents/Helpers/tesseract" --list-langs --tessdata-dir "$app/Contents/Resources/tessdata"
+          # The package itself has no Developer ID Installer signature. This command validates payload expansion.
+          pkgutil --expand-full "$pkg" "$RUNNER_TEMP/saadpdf-pkg-check"
+          mkdir -p "$RUNNER_TEMP/saadpdf-artifacts"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/saadpdf-artifacts/SaadPDF-0.1.0-universal-app.zip"
+          cp "$pkg" "$RUNNER_TEMP/saadpdf-artifacts/"
+          cp "$BUILD_ROOT/out/package-contents.txt" "$RUNNER_TEMP/saadpdf-artifacts/"
+          cp "$BUILD_ROOT/app-build/Testing/Temporary/LastTest.log" "$RUNNER_TEMP/saadpdf-artifacts/macos-native-tests.txt"
+          (cd "$RUNNER_TEMP/saadpdf-artifacts" && shasum -a 256 ./*.zip ./*.pkg > SHA256SUMS.txt)
+          printf '%s\n' 'Built on macOS 15 arm64. Verified both CPU slices. App ad hoc signed; package unsigned; not notarized. Intel runtime, Finder/printing and Gatekeeper installation still require manual checks.' > "$RUNNER_TEMP/saadpdf-artifacts/BUILD-NOTES.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root=Path(os.environ['RUNNER_TEMP'])/'saadpdf-artifacts'
+          size=sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+          print(f'Public artifact bytes: {size}')
+          assert size<=200_000_000, 'Review package exceeds the single-run artifact budget; no artifact stored'
+          PY
+      - name: Retain public test build for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SaadPDF-0.1.0-macOS-Universal-review
+          path: ${{ runner.temp }}/saadpdf-artifacts/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          include-hidden-files: false
