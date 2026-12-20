@@ -36,7 +36,7 @@ jobs:
       - name: Install Windows Qt and build the NSIS installer
         run: |
           $ErrorActionPreference='Stop'
-          $archive=Join-Path $env:GITHUB_WORKSPACE 'SaadPDF-Qt-0.2.0-windows-portable-edit-source.zip'
+          $archive=Join-Path $env:GITHUB_WORKSPACE 'SaadPDF-Qt-0.2.0-windows-pinned-poppler-source.zip'
           if (!(Test-Path $archive)) { throw 'Desktop source archive missing' }
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/saadpdf-source" -Force
           Set-Location "$env:RUNNER_TEMP/saadpdf-source/SaadPDF-Qt"
@@ -44,6 +44,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'aqtinstall bootstrap failed' }
           python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O "$env:RUNNER_TEMP/Qt" -m qtpdf qtimageformats
           if ($LASTEXITCODE -ne 0) { throw 'Qt installation failed' }
+          # Test-only Poppler for Windows; nothing from it is copied into the shipping application.
+          $popplerZip=Join-Path $env:RUNNER_TEMP 'poppler-25.12-test-only.zip'
+          Invoke-WebRequest -Uri 'https://github.com/oschwartz10612/poppler-windows/releases/download/v25.12.0-0/Release-25.12.0-0.zip' -OutFile $popplerZip
+          if ((Get-FileHash $popplerZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9499c7474e4deb41c80ef5ea4a18cc1f3843695fbfa3c247db5c46c6eab2e26f') { throw 'Independent Poppler archive mismatch' }
+          $popplerRoot=Join-Path $env:RUNNER_TEMP 'poppler-test-only'
+          Expand-Archive -LiteralPath $popplerZip -DestinationPath $popplerRoot
+          $env:SAAD_PDFTOTEXT=Join-Path $popplerRoot 'poppler-25.12.0/Library/bin/pdftotext.exe'
+          if (!(Test-Path -LiteralPath $env:SAAD_PDFTOTEXT -PathType Leaf)) { throw 'Verified Poppler is missing pdftotext' }
           ./windows/build-windows.ps1 -QtPrefix "$env:RUNNER_TEMP/Qt/6.8.3/msvc2022_64" -BuildRoot "$env:RUNNER_TEMP/saadpdf-win"
           $total=(Get-ChildItem -Recurse -File "$env:RUNNER_TEMP/saadpdf-win/out" | Measure-Object Length -Sum).Sum
           if ($total -gt 200000000) { throw 'Windows artifacts exceed the 200MB single-job budget' }
