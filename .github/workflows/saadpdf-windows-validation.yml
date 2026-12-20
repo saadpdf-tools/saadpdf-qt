@@ -1,0 +1,57 @@
+name: Validate SaadPDF Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: 'Select APPROVED only after confirming public repo, public artifacts and no-charge storage protections.'
+        type: choice
+        required: true
+        default: 'NO'
+        options:
+          - 'NO'
+          - 'APPROVED'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: saadpdf-windows-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+
+  windows:
+    if: ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && inputs.approval == 'APPROVED' }}
+    runs-on: windows-2022
+    timeout-minutes: 38
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out public source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Windows Qt and build the NSIS installer
+        run: |
+          $ErrorActionPreference='Stop'
+          $archive=Join-Path $env:GITHUB_WORKSPACE 'SaadPDF-Qt-0.2.0-windows-runner-source.zip'
+          if (!(Test-Path $archive)) { throw 'Desktop source archive missing' }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/saadpdf-source" -Force
+          Set-Location "$env:RUNNER_TEMP/saadpdf-source/SaadPDF-Qt"
+          python -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE -ne 0) { throw 'aqtinstall bootstrap failed' }
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O "$env:RUNNER_TEMP/Qt" -m qtpdf qtimageformats
+          if ($LASTEXITCODE -ne 0) { throw 'Qt installation failed' }
+          ./windows/build-windows.ps1 -QtPrefix "$env:RUNNER_TEMP/Qt/6.8.3/msvc2022_64" -BuildRoot "$env:RUNNER_TEMP/saadpdf-win"
+          $total=(Get-ChildItem -Recurse -File "$env:RUNNER_TEMP/saadpdf-win/out" | Measure-Object Length -Sum).Sum
+          if ($total -gt 200000000) { throw 'Windows artifacts exceed the 200MB single-job budget' }
+      - name: Retain public Windows review installer for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: SaadPDF-0.2.0-Windows-x64-review
+          path: ${{ runner.temp }}/saadpdf-win/out/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
