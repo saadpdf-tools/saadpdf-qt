@@ -62,4 +62,4 @@ jobs:
           root="$RUNNER_TEMP/saadpdf-build"
           codesign --verify --deep --strict "$root/stage/SaadPDF.app"
           account="saadpdf-validation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          bash tests/update-roundtrip-mac.sh "$root/stage/SaadPDF.app" "$root/sparkle" "$RUNNER_TEMP/saadpdf-update-smoke"
+          bash tests/update-roundtrip-mac.sh "$root/stage/SaadPDF.app" "$root/sparkle" "$account" "$RUNNER_TEMP/saadpdf-update-smoke"
