@@ -68,7 +68,7 @@ jobs:
             -O "$RUNNER_TEMP/Qt" -m qtpdf qtimageformats
           prefix="$RUNNER_TEMP/Qt/6.8.3/macos"
           test -x "$prefix/bin/macdeployqt"
-          xcrun lipo -verify_arch arm64 x86_64 "$prefix/lib/QtPdf.framework/QtPdf"
+          xcrun lipo "$prefix/lib/QtPdf.framework/QtPdf" -verify_arch arm64 x86_64
           printf 'QT_PREFIX=%s\n' "$prefix" >> "$GITHUB_ENV"
       - name: Build, run native acceptance and verify macOS signatures
         env:
@@ -81,8 +81,8 @@ jobs:
           app="$BUILD_ROOT/stage/SaadPDF.app"
           pkg="$BUILD_ROOT/out/SaadPDF-0.1.0-universal.pkg"
           codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/SaadPDF"
-          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/Helpers/tesseract"
+          xcrun lipo "$app/Contents/MacOS/SaadPDF" -verify_arch arm64 x86_64
+          xcrun lipo "$app/Contents/Helpers/tesseract" -verify_arch arm64 x86_64
           "$app/Contents/Helpers/tesseract" --list-langs --tessdata-dir "$app/Contents/Resources/tessdata"
           # The package itself has no Developer ID Installer signature. This command validates payload expansion.
           pkgutil --expand-full "$pkg" "$RUNNER_TEMP/saadpdf-pkg-check"
