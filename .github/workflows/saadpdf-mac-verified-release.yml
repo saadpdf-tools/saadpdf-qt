@@ -1,0 +1,106 @@
+name: Verify and stage signed SaadPDF 0.2.0 Mac release
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Stage a verified draft, or publish an already staged and reverified draft
+        required: true
+        type: choice
+        default: NO
+        options: ['NO', 'STAGE', 'PUBLISH_VERIFIED']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: saadpdf-signed-mac-020-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: ${{ github.event.repository.visibility == 'public' && github.repository == 'saadpdf-tools/saadpdf-qt' && github.ref == 'refs/heads/main' && (inputs.action == 'STAGE' || inputs.action == 'PUBLISH_VERIFIED') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_ACTION: ${{ inputs.action }}
+      RUN: '50640763492'
+      BUILD_SHA: c4dac2ea3988cf2d5c3891df1095185466b28ec3
+      APP_ARTIFACT: '17372198241'
+      PKG_ARTIFACT: '17372496326'
+      APP_SHA: 44a3b62f6d248239d89f37f673d39c71eea416080895f0f90360e4e8271fa79b
+      PKG_SHA: 7f036decbf3259b8e1c35ba42ac687d5bd0fc0405f073247224379110f2d17cb
+      SIGNING_HANDOFF_SHA: '10c6efb182d6b61d276f4a2fe2522d1ad8801b55b82c3527afd0ae5be5b7093f'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Reverify the trusted build and signed payloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          handoff="$RUNNER_TEMP/handoff"
+          payload="$RUNNER_TEMP/payload"
+          mkdir "$handoff" "$payload"
+          test "${#SIGNING_HANDOFF_SHA}" = 64
+          echo "$SIGNING_HANDOFF_SHA  SaadPDF-0.2.0-verified-signing-handoff.zip" | sha256sum -c --strict
+          unzip -q SaadPDF-0.2.0-verified-signing-handoff.zip -d "$handoff"
+          gh api "repos/$GH_REPO/actions/runs/$RUN" | jq -e --arg sha "$BUILD_SHA" '.conclusion=="success" and .head_sha==$sha'
+          get_artifact() {
+            local id=$1 expected=$2 size=$3 path=$4
+            gh api "repos/$GH_REPO/actions/artifacts/$id" | jq -e --arg want "sha256:$expected" --argjson run "$RUN" --argjson size "$size" '.expired==false and .digest==$want and .size_in_bytes==$size and .workflow_run.id==$run'
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$path"
+            printf '%s  %s\n' "$expected" "$path" | sha256sum -c --strict
+          }
+          get_artifact "$APP_ARTIFACT" 23b5b388615511a460692e5ad827f71f2791dd3c52140087fa65f4889c3ebd16 43218129 "$RUNNER_TEMP/app-artifact.zip"
+          get_artifact "$PKG_ARTIFACT" 279354ccf3b5c1a21fac5373494a3161592c716feafb5de9bbb10def2a5e6dd2 43073426 "$RUNNER_TEMP/pkg-artifact.zip"
+          zip=SaadPDF-0.2.0-universal-app.zip
+          pkg=SaadPDF-0.2.0-universal.pkg
+          unzip -q "$RUNNER_TEMP/app-artifact.zip" "$zip" -d "$payload"
+          unzip -q "$RUNNER_TEMP/pkg-artifact.zip" "$pkg" LastTest.log -d "$payload"
+          mv "$payload/LastTest.log" "$payload/macos-native-tests.txt"
+          cp "$handoff/appcast.xml" "$payload/appcast.xml"
+          python3 - "$payload" "$RUNNER_TEMP/owner-public.txt" <<'PY'
+          import pathlib, plistlib, sys, zipfile
+          root, key = map(pathlib.Path, sys.argv[1:])
+          archive = root/'SaadPDF-0.2.0-universal-app.zip'
+          with zipfile.ZipFile(archive) as z:
+              plist = plistlib.loads(z.read('SaadPDF.app/Contents/Info.plist'))
+              assert plist['CFBundleIdentifier']=='com.saadpdf.qt'
+              assert plist['SURequireSignedFeed'] and plist['SURequireFeedBundleIdentifier']
+              assert plist['SUVerifyUpdateBeforeExtraction'] and not plist['SUEnableAutomaticChecks']
+              key.write_text(plist['SUPublicEDKey']+'\n', encoding='ascii')
+              name='SaadPDF.app/Contents/Resources/assets/notices/Qt-6.8.3-Third-Party-Notices.zip'
+              (root/'SaadPDF-0.2.0-Third-Party-Notices.zip').write_bytes(z.read(name))
+          PY
+          target="https://github.com/$GH_REPO/releases/download/v0.2.0/$zip"
+          python3 "$handoff/verify-production-mac-signatures.py" "$payload/$zip" "$payload/appcast.xml" "$RUNNER_TEMP/owner-public.txt" "$APP_SHA" "$target"
+          printf '%s  %s\n' "$PKG_SHA" "$payload/$pkg" | sha256sum -c --strict
+          (cd "$payload" && sha256sum -- "$zip" "$pkg" appcast.xml SaadPDF-0.2.0-Third-Party-Notices.zip macos-native-tests.txt > SHA256SUMS.txt)
+      - name: Stage only, or verify stored draft bytes and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.2.0
+          payload="$RUNNER_TEMP/payload"
+          handoff="$RUNNER_TEMP/handoff"
+          title='Saad PDF 0.2.0 macOS Universal (review)'
+          if [[ "$RELEASE_ACTION" == STAGE ]]; then
+            if gh release view "$tag" --json isDraft,url; then
+              echo 'Release already exists; will not overwrite it.' >&2
+              exit 1
+            fi
+            gh release create "$tag" --draft --target "$BUILD_SHA" --title "$title" --notes-file "$handoff/release-notes.md" "$payload"/*
+          else
+            gh release view "$tag" --json isDraft,isPrerelease,targetCommitish | jq -e --arg sha "$BUILD_SHA" '.isDraft and (.isPrerelease|not) and .targetCommitish==$sha'
+            check="$RUNNER_TEMP/actual-draft"
+            mkdir "$check"
+            gh release download "$tag" --dir "$check"
+            diff -qr -- "$check" "$payload"
+            (cd "$check" && sha256sum -c --strict SHA256SUMS.txt)
+            gh release edit "$tag" --draft=false --latest
+          fi
+          gh release view "$tag" --json url,isDraft,assets --jq '{url,isDraft,assets:[.assets[].name]}'
